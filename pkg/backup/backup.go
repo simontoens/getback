@@ -6,7 +6,15 @@ import (
 )
 
 func RunBackup(src, dst string, dryRun bool, out io.Writer) error {
-	args := []string{"-a", "--no-times", "--checksum", "--delete", "--itemize-changes", src + "/", dst + "/"}
+	args := []string{
+		"-a",                // archive: recursive, preserve permissions/owner/group/symlinks
+		"--no-times",        // don't sync timestamps; comparison is byte-based, not mtime-based
+		"--checksum",        // compare files by checksum, not size+mtime
+		"--delete",          // delete dst files that no longer exist in src
+		"--itemize-changes", // print a line for each changed file
+		src + "/",           // trailing slash: sync contents of src, not src itself
+		dst + "/",
+	}
 	if dryRun {
 		args = append([]string{"--dry-run"}, args...)
 	}

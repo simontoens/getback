@@ -2,17 +2,6 @@
 
 A command-line tool to backup a directory tree from a source root to a destination root, delegating to `rsync` for file transfer.
 
-## Behavior
-
-| Source | Destination | Action |
-|--------|-------------|--------|
-| exists | missing | copy |
-| missing | exists | delete |
-| exists | exists, same bytes | skip |
-| exists | exists, different bytes | overwrite |
-
-File comparison is byte-based using `rsync --checksum`. Size-based comparison would be faster (metadata only, no file reading) but is unreliable — two files can have the same size with different content, causing a backup to silently skip a file that needs updating.
-
 ## Usage
 
 ```
@@ -29,7 +18,7 @@ backup [--dry-run] <src> <dst>
 ## Build
 
 ```
-go build -o backup .
+go build -o backup cmd/backup/main.go
 ```
 
 ## Test
@@ -37,3 +26,15 @@ go build -o backup .
 ```
 go test ./...
 ```
+
+## Behavior
+
+| Source  | Destination         | Action    |
+|---------|---------------------|-----------|
+| exists  | missing             | copy      |
+| missing | exists              | delete    |
+| exists  | exists same content | skip      |
+| exists  | exists diff content | overwrite |
+
+File comparison is byte-based using `rsync --checksum`. Size-based comparison would be faster (metadata only, no file reading) but is unreliable — two files can have the same size with different content.
+

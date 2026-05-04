@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"backup/pkg/backup"
+	"backup/internal/backup"
 )
 
 func main() {

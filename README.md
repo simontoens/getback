@@ -5,10 +5,16 @@ A command-line tool to backup a directory tree from a source root to a destinati
 ## Usage
 
 ```
-backup [--dry-run] <src> <dst>
+backup --source=<path> --dest=<path> [--dry-run] [--delete] [--verbose]
 ```
 
-- `--dry-run`: show what would happen without making any changes
+| Flag | Description |
+|------|-------------|
+| `--source=<path>` | Source directory to back up (required) |
+| `--dest=<path>` | Destination directory to back up to (required) |
+| `--dry-run` | Show what would happen without making any changes |
+| `--delete` | Delete files in dest that don't exist in source (default: leave them, report with `--verbose`) |
+| `--verbose` | Print files found in dest that don't exist in source |
 
 ## Requirements
 
@@ -29,12 +35,14 @@ go test ./...
 
 ## Behavior
 
-| Source  | Destination         | Action    |
-|---------|---------------------|-----------|
-| exists  | missing             | copy      |
-| missing | exists              | delete    |
-| exists  | exists same content | skip      |
-| exists  | exists diff content | overwrite |
+| Source  | Destination         | Output              |
+|---------|---------------------|---------------------|
+| exists  | missing             | `COPY   <path>`     |
+| missing | exists              | listed under "Files in \<dest\> only" with `--verbose`; deleted with `--delete` |
+| exists  | exists same content | (no output)         |
+| exists  | exists diff content | `UPDATE <path>`     |
+
+When `--delete` is set, files removed from dest are shown as `DELETE <path>`.
 
 File comparison is byte-based using `rsync --checksum`. Size-based comparison would be faster (metadata only, no file reading) but is unreliable — two files can have the same size with different content.
 

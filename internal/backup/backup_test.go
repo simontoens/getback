@@ -23,7 +23,7 @@ func TestFileOnlyInSource(t *testing.T) {
 		writeFile(src, rel, content)
 	}
 
-	if err := RunBackup(src, dst, false, io.Discard); err != nil {
+	if err := RunBackup(src, dst, false, false, false, io.Discard); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -54,7 +54,7 @@ func TestFilesSameBytesDestOlderMtime(t *testing.T) {
 		panic(err)
 	}
 
-	if err := RunBackup(src, dst, false, io.Discard); err != nil {
+	if err := RunBackup(src, dst, false, false, false, io.Discard); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -86,7 +86,7 @@ func TestFilesSameBytesDestNewerMtime(t *testing.T) {
 		panic(err)
 	}
 
-	if err := RunBackup(src, dst, false, io.Discard); err != nil {
+	if err := RunBackup(src, dst, false, false, false, io.Discard); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -113,7 +113,7 @@ func TestFileContentSame(t *testing.T) {
 	}
 	mtimeBefore := info.ModTime()
 
-	if err := RunBackup(src, dst, false, io.Discard); err != nil {
+	if err := RunBackup(src, dst, false, false, false, io.Discard); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -133,7 +133,7 @@ func TestFileContentDiffers(t *testing.T) {
 	writeFile(src, "subdir/file.txt", "source content")
 	writeFile(dst, "subdir/file.txt", "old dest content")
 
-	if err := RunBackup(src, dst, false, io.Discard); err != nil {
+	if err := RunBackup(src, dst, false, false, false, io.Discard); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -147,15 +147,36 @@ func TestFileOnlyInDest(t *testing.T) {
 	src := t.TempDir()
 	dst := t.TempDir()
 
+	writeFile(dst, "subdir/orphan.txt", "i should survive")
+
+	var out bytes.Buffer
+	if err := RunBackup(src, dst, false, false, true, &out); err != nil {
+		t.Fatalf("RunBackup failed: %v", err)
+	}
+
+	_, err := os.Stat(filepath.Join(dst, "subdir/orphan.txt"))
+	if os.IsNotExist(err) {
+		t.Errorf("expected subdir/orphan.txt to be kept in dst (deleteOrphans=false)")
+	}
+
+	if !strings.Contains(out.String(), "Files in") || !strings.Contains(out.String(), "orphan.txt") {
+		t.Errorf("expected verbose output about orphan.txt, got: %s", out.String())
+	}
+}
+
+func TestFileOnlyInDestDeleteOrphans(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+
 	writeFile(dst, "subdir/orphan.txt", "i should be deleted")
 
-	if err := RunBackup(src, dst, false, io.Discard); err != nil {
+	if err := RunBackup(src, dst, false, true, false, io.Discard); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
 	_, err := os.Stat(filepath.Join(dst, "subdir/orphan.txt"))
 	if !os.IsNotExist(err) {
-		t.Errorf("expected subdir/orphan.txt to be deleted from dst")
+		t.Errorf("expected subdir/orphan.txt to be deleted from dst (deleteOrphans=true)")
 	}
 }
 
@@ -166,7 +187,7 @@ func TestDryRunFileOnlyInSource(t *testing.T) {
 	writeFile(src, "subdir/file.txt", "hello backup")
 
 	var out bytes.Buffer
-	if err := RunBackup(src, dst, true, &out); err != nil {
+	if err := RunBackup(src, dst, true, false, false, &out); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -175,8 +196,8 @@ func TestDryRunFileOnlyInSource(t *testing.T) {
 		t.Errorf("dry-run should not have copied file to dst")
 	}
 
-	if !strings.Contains(out.String(), "subdir/file.txt") {
-		t.Errorf("expected output to mention subdir/file.txt, got: %s", out.String())
+	if !strings.Contains(out.String(), "COPY   subdir/file.txt") {
+		t.Errorf("expected output to contain 'copy    subdir/file.txt', got: %s", out.String())
 	}
 }
 
@@ -187,7 +208,7 @@ func TestDryRunFileOnlyInDest(t *testing.T) {
 	writeFile(dst, "subdir/orphan.txt", "i should not be deleted")
 
 	var out bytes.Buffer
-	if err := RunBackup(src, dst, true, &out); err != nil {
+	if err := RunBackup(src, dst, true, false, true, &out); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -196,8 +217,29 @@ func TestDryRunFileOnlyInDest(t *testing.T) {
 		t.Errorf("dry-run should not have deleted file from dst")
 	}
 
-	if !strings.Contains(out.String(), "subdir/orphan.txt") {
-		t.Errorf("expected output to mention subdir/orphan.txt, got: %s", out.String())
+	if !strings.Contains(out.String(), "Files in") || !strings.Contains(out.String(), "orphan.txt") {
+		t.Errorf("expected verbose output about orphan.txt, got: %s", out.String())
+	}
+}
+
+func TestDryRunFileOnlyInDestDeleteOrphans(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+
+	writeFile(dst, "subdir/orphan.txt", "i should not be deleted")
+
+	var out bytes.Buffer
+	if err := RunBackup(src, dst, true, true, false, &out); err != nil {
+		t.Fatalf("RunBackup failed: %v", err)
+	}
+
+	_, err := os.Stat(filepath.Join(dst, "subdir/orphan.txt"))
+	if os.IsNotExist(err) {
+		t.Errorf("dry-run should not have deleted file from dst")
+	}
+
+	if !strings.Contains(out.String(), "DELETE subdir/orphan.txt") {
+		t.Errorf("expected dry-run to show 'delete  subdir/orphan.txt', got: %s", out.String())
 	}
 }
 
@@ -209,7 +251,7 @@ func TestDryRunFileContentDiffers(t *testing.T) {
 	writeFile(dst, "subdir/file.txt", "old dest content")
 
 	var out bytes.Buffer
-	if err := RunBackup(src, dst, true, &out); err != nil {
+	if err := RunBackup(src, dst, true, false, false, &out); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -218,8 +260,121 @@ func TestDryRunFileContentDiffers(t *testing.T) {
 		t.Errorf("dry-run should not have overwritten dst file, got: %q", got)
 	}
 
-	if !strings.Contains(out.String(), "subdir/file.txt") {
-		t.Errorf("expected output to mention subdir/file.txt, got: %s", out.String())
+	if !strings.Contains(out.String(), "UPDATE subdir/file.txt") {
+		t.Errorf("expected output to contain 'update  subdir/file.txt', got: %s", out.String())
+	}
+}
+
+func TestExcludePatterns(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+
+	writeFile(src, "file.txt", "keep me")
+	writeFile(src, ".DS_Store", "ignore me")
+	writeFile(src, "subdir/.DS_Store", "ignore me too")
+
+	if err := RunBackup(src, dst, false, false, false, io.Discard); err != nil {
+		t.Fatalf("RunBackup failed: %v", err)
+	}
+
+	if readFile(dst, "file.txt") != "keep me" {
+		t.Errorf("expected file.txt to be copied")
+	}
+
+	for _, p := range []string{".DS_Store", "subdir/.DS_Store"} {
+		_, err := os.Stat(filepath.Join(dst, p))
+		if !os.IsNotExist(err) {
+			t.Errorf("expected %s to be excluded from dst", p)
+		}
+	}
+}
+
+func TestFormatLine(t *testing.T) {
+	cases := []struct {
+		input string
+		want  string
+	}{
+		{">f+++++++++ subdir/file.txt", "COPY   subdir/file.txt"},
+		{">f.st...... subdir/file.txt", "UPDATE subdir/file.txt"},
+		{"*deleting   subdir/orphan.txt", "DELETE subdir/orphan.txt"},
+		{"cd+++++++++ subdir/", ""},              // directory, omit
+		{".L          some/symlink", "RSYNC  .L          some/symlink"}, // unrecognized, prefix
+		{".f          subdir/unchanged.txt", ""}, // no change, omit
+		{"", ""},                                 // blank line, omit
+	}
+	for _, c := range cases {
+		got := formatLine(c.input)
+		if got != c.want {
+			t.Errorf("formatLine(%q) = %q, want %q", c.input, got, c.want)
+		}
+	}
+}
+
+func TestBuildArgs(t *testing.T) {
+	cases := []struct {
+		src, dst      string
+		dryRun        bool
+		deleteOrphans bool
+		wantSrc       string
+		wantDst       string
+		wantFlags     []string
+		wantAbsent    []string
+	}{
+		{
+			src: "/src", dst: "/dst",
+			wantSrc: "/src/", wantDst: "/dst/",
+			wantFlags: []string{"-a", "--checksum", "--itemize-changes"},
+			wantAbsent: []string{"--dry-run", "--delete"},
+		},
+		{
+			src: "/src/", dst: "/dst/", // already have trailing slash
+			wantSrc: "/src/", wantDst: "/dst/",
+		},
+		{
+			src: "/src", dst: "/dst", dryRun: true,
+			wantFlags: []string{"--dry-run"},
+		},
+		{
+			src: "/src", dst: "/dst", deleteOrphans: true,
+			wantFlags:  []string{"--delete"},
+			wantAbsent: []string{"--dry-run"},
+		},
+		{
+			src: "/src", dst: "/dst", dryRun: true, deleteOrphans: true,
+			wantFlags: []string{"--dry-run", "--delete"},
+		},
+	}
+
+	for _, c := range cases {
+		args := buildArgs(c.src, c.dst, c.dryRun, c.deleteOrphans)
+
+		// last two args are always src and dst
+		gotSrc, gotDst := args[len(args)-2], args[len(args)-1]
+		if c.wantSrc != "" && gotSrc != c.wantSrc {
+			t.Errorf("buildArgs(%q, %q, ...) src = %q, want %q", c.src, c.dst, gotSrc, c.wantSrc)
+		}
+		if c.wantDst != "" && gotDst != c.wantDst {
+			t.Errorf("buildArgs(%q, %q, ...) dst = %q, want %q", c.src, c.dst, gotDst, c.wantDst)
+		}
+
+		contains := func(flag string) bool {
+			for _, a := range args {
+				if a == flag {
+					return true
+				}
+			}
+			return false
+		}
+		for _, flag := range c.wantFlags {
+			if !contains(flag) {
+				t.Errorf("buildArgs(%q, %q, dryRun=%v, deleteOrphans=%v): missing %q in %v", c.src, c.dst, c.dryRun, c.deleteOrphans, flag, args)
+			}
+		}
+		for _, flag := range c.wantAbsent {
+			if contains(flag) {
+				t.Errorf("buildArgs(%q, %q, dryRun=%v, deleteOrphans=%v): unexpected %q in %v", c.src, c.dst, c.dryRun, c.deleteOrphans, flag, args)
+			}
+		}
 	}
 }
 

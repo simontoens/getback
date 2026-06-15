@@ -46,3 +46,19 @@ When `--delete` is set, files removed from dest are shown as `DELETE <path>`.
 
 File comparison is byte-based using `rsync --checksum`. Size-based comparison would be faster (metadata only, no file reading) but is unreliable — two files can have the same size with different content.
 
+## Exclude patterns
+
+Place a `.getbackexcludes` file in the source directory to control which paths are excluded from the backup. Each line is an rsync glob pattern; blank lines and lines starting with `#` are ignored.
+
+```
+# example .getbackexcludes
+*.log
+tmp/
+secret.txt
+cache/ NODELETE
+```
+
+Append `NODELETE` to a pattern to protect matching files from deletion in dst (when using `--delete`) while still copying them from src if they exist there. Without `NODELETE`, matching files are skipped entirely — not copied from src and not deleted from dst.
+
+`.DS_Store` files are always excluded regardless of whether a `.getbackexcludes` file exists.
+

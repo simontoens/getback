@@ -289,6 +289,71 @@ func TestExcludePatterns(t *testing.T) {
 	}
 }
 
+func TestExcludeFilePatterns(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+
+	writeFile(src, "keep.txt", "keep me")
+	writeFile(src, "skip.log", "ignore me")
+	writeFile(src, "subdir/skip.log", "ignore me too")
+	writeFile(src, excludesFile, "*.log\n# this is a comment\n")
+
+	if err := RunBackup(src, dst, false, false, false, io.Discard); err != nil {
+		t.Fatalf("RunBackup failed: %v", err)
+	}
+
+	if readFile(dst, "keep.txt") != "keep me" {
+		t.Errorf("expected keep.txt to be copied")
+	}
+	for _, p := range []string{"skip.log", "subdir/skip.log"} {
+		_, err := os.Stat(filepath.Join(dst, p))
+		if !os.IsNotExist(err) {
+			t.Errorf("expected %s to be excluded from dst", p)
+		}
+	}
+}
+
+func TestNoDeleteExclude(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+
+	writeFile(dst, "protected.txt", "keep me")
+	writeFile(src, excludesFile, "protected.txt NODELETE\n")
+
+	if err := RunBackup(src, dst, false, true, false, io.Discard); err != nil {
+		t.Fatalf("RunBackup failed: %v", err)
+	}
+
+	got := readFile(dst, "protected.txt")
+	if got != "keep me" {
+		t.Errorf("expected protected.txt to survive --delete, got %q", got)
+	}
+}
+
+func TestLoadExcludes(t *testing.T) {
+	src := t.TempDir()
+	writeFile(src, excludesFile, "*.log\ntmp/ NODELETE\n# comment\n\nplain.txt\n")
+
+	excludes, err := loadExcludes(src)
+	if err != nil {
+		t.Fatalf("loadExcludes failed: %v", err)
+	}
+
+	want := []exclude{
+		{pattern: "*.log", noDelete: false},
+		{pattern: "tmp/", noDelete: true},
+		{pattern: "plain.txt", noDelete: false},
+	}
+	if len(excludes) != len(want) {
+		t.Fatalf("got %d excludes, want %d: %+v", len(excludes), len(want), excludes)
+	}
+	for i, e := range excludes {
+		if e != want[i] {
+			t.Errorf("exclude[%d] = %+v, want %+v", i, e, want[i])
+		}
+	}
+}
+
 func TestFormatLine(t *testing.T) {
 	cases := []struct {
 		input string
@@ -346,7 +411,7 @@ func TestBuildArgs(t *testing.T) {
 	}
 
 	for _, c := range cases {
-		args := buildArgs(c.src, c.dst, c.dryRun, c.deleteOrphans)
+		args := buildArgs(c.src, c.dst, c.dryRun, c.deleteOrphans, builtinExcludes)
 
 		// last two args are always src and dst
 		gotSrc, gotDst := args[len(args)-2], args[len(args)-1]

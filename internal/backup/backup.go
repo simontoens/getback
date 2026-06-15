@@ -5,24 +5,80 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
-var excludePatterns = []string{
-	".DS_Store",
+const excludesFile = ".getbackexcludes"
+
+type exclude struct {
+	pattern  string
+	noDelete bool // protect from deletion but still sync normally
+}
+
+var builtinExcludes = []exclude{
+	{pattern: ".DS_Store"},
+}
+
+func loadExcludes(src string) ([]exclude, error) {
+	path := filepath.Join(src, excludesFile)
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var excludes []exclude
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		e := exclude{}
+		if rest, found := strings.CutSuffix(line, " NODELETE"); found {
+			e.pattern = strings.TrimSpace(rest)
+			e.noDelete = true
+		} else {
+			e.pattern = line
+		}
+		excludes = append(excludes, e)
+	}
+	return excludes, scanner.Err()
 }
 
 func RunBackup(src, dst string, dryRun bool, deleteOrphans bool, verbose bool, out io.Writer) error {
+	extraExcludes, err := loadExcludes(src)
+	if err != nil {
+		return err
+	}
+	excludes := append(builtinExcludes, extraExcludes...)
+
+	if verbose {
+		fmt.Fprintln(out, "Excluding:")
+		for _, e := range excludes {
+			if e.noDelete {
+				fmt.Fprintf(out, "  %s (NODELETE)\n", e.pattern)
+			} else {
+				fmt.Fprintf(out, "  %s\n", e.pattern)
+			}
+		}
+		fmt.Fprintln(out)
+	}
+
 	var orphans []string
 	if !deleteOrphans {
-		var err error
-		if orphans, err = collectOrphans(src, dst); err != nil {
+		if orphans, err = collectOrphans(src, dst, excludes); err != nil {
 			return err
 		}
 	}
 
-	cmd := exec.Command("rsync", buildArgs(src, dst, dryRun, deleteOrphans)...)
+	cmd := exec.Command("rsync", buildArgs(src, dst, dryRun, deleteOrphans, excludes)...)
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
 
@@ -61,7 +117,7 @@ func RunBackup(src, dst string, dryRun bool, deleteOrphans bool, verbose bool, o
 	return err
 }
 
-func buildArgs(src, dst string, dryRun bool, deleteOrphans bool) []string {
+func buildArgs(src, dst string, dryRun bool, deleteOrphans bool, excludes []exclude) []string {
 	args := []string{
 		"-a",                // archive: recursive, preserve permissions/owner/group/symlinks
 		"--no-times",        // don't sync timestamps; comparison is byte-based, not mtime-based
@@ -71,8 +127,12 @@ func buildArgs(src, dst string, dryRun bool, deleteOrphans bool) []string {
 	if deleteOrphans {
 		args = append(args, "--delete")
 	}
-	for _, pattern := range excludePatterns {
-		args = append(args, "--exclude="+pattern)
+	for _, e := range excludes {
+		if e.noDelete {
+			args = append(args, "--filter=protect "+e.pattern)
+		} else {
+			args = append(args, "--exclude="+e.pattern)
+		}
 	}
 	args = append(args,
 		strings.TrimRight(src, "/")+"/",
@@ -86,8 +146,8 @@ func buildArgs(src, dst string, dryRun bool, deleteOrphans bool) []string {
 
 // collectOrphans does a dry-run with --delete to detect files in dst that are
 // absent from src, and returns their paths without deleting anything.
-func collectOrphans(src, dst string) ([]string, error) {
-	args := buildArgs(src, dst, true, true)
+func collectOrphans(src, dst string, excludes []exclude) ([]string, error) {
+	args := buildArgs(src, dst, true, true, excludes)
 
 	cmd := exec.Command("rsync", args...)
 	var stderrBuf bytes.Buffer
@@ -121,8 +181,9 @@ func collectOrphans(src, dst string) ([]string, error) {
 // human-readable "action  path" string, or "" if the line should be omitted.
 //
 // Itemize format: XYccccccc path
-//   X: update type  > transfer to dst, * message (e.g. "deleting"), . no update, c local change
-//   Y: file type    f file, d directory, L symlink
+//
+//	X: update type  > transfer to dst, * message (e.g. "deleting"), . no update, c local change
+//	Y: file type    f file, d directory, L symlink
 func formatLine(line string) string {
 	// rsync sometimes emits non-itemize lines (e.g. blank, summary)
 	spaceIdx := strings.Index(line, " ")

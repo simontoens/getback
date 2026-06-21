@@ -72,7 +72,7 @@ func RunBackup(src, dst string, dryRun bool, deleteOrphans bool, verbose bool, o
 	}
 
 	var orphans []string
-	if !deleteOrphans {
+	if verbose && !deleteOrphans {
 		if orphans, err = collectOrphans(src, dst, excludes); err != nil {
 			return err
 		}
@@ -105,6 +105,7 @@ func RunBackup(src, dst string, dryRun bool, deleteOrphans bool, verbose bool, o
 	}
 
 	if verbose && len(orphans) > 0 {
+		orphans = collapseOrphans(orphans)
 		if hadOutput {
 			fmt.Fprintln(out)
 		}
@@ -175,6 +176,33 @@ func collectOrphans(src, dst string, excludes []exclude) ([]string, error) {
 		return nil, err
 	}
 	return orphans, nil
+}
+
+// collapseOrphans removes entries whose ancestor directory is also in the list,
+// so that an orphaned directory is reported once rather than once per contained file.
+func collapseOrphans(orphans []string) []string {
+	dirs := make(map[string]bool)
+	for _, p := range orphans {
+		if strings.HasSuffix(p, "/") {
+			dirs[p] = true
+		}
+	}
+	var result []string
+	for _, p := range orphans {
+		if !underOrphanDir(p, dirs) {
+			result = append(result, p)
+		}
+	}
+	return result
+}
+
+func underOrphanDir(p string, dirs map[string]bool) bool {
+	for i, c := range p {
+		if i > 0 && c == '/' && i+1 < len(p) && dirs[p[:i+1]] {
+			return true
+		}
+	}
+	return false
 }
 
 // formatLine parses a single rsync --itemize-changes line and returns a

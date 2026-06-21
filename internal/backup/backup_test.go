@@ -159,8 +159,8 @@ func TestFileOnlyInDest(t *testing.T) {
 		t.Errorf("expected subdir/orphan.txt to be kept in dst (deleteOrphans=false)")
 	}
 
-	if !strings.Contains(out.String(), "Files in") || !strings.Contains(out.String(), "orphan.txt") {
-		t.Errorf("expected verbose output about orphan.txt, got: %s", out.String())
+	if !strings.Contains(out.String(), "Files in") || !strings.Contains(out.String(), "subdir/") {
+		t.Errorf("expected verbose output about subdir/, got: %s", out.String())
 	}
 }
 
@@ -217,8 +217,8 @@ func TestDryRunFileOnlyInDest(t *testing.T) {
 		t.Errorf("dry-run should not have deleted file from dst")
 	}
 
-	if !strings.Contains(out.String(), "Files in") || !strings.Contains(out.String(), "orphan.txt") {
-		t.Errorf("expected verbose output about orphan.txt, got: %s", out.String())
+	if !strings.Contains(out.String(), "Files in") || !strings.Contains(out.String(), "subdir/") {
+		t.Errorf("expected verbose output about subdir/, got: %s", out.String())
 	}
 }
 
@@ -351,6 +351,48 @@ func TestLoadExcludes(t *testing.T) {
 		if e != want[i] {
 			t.Errorf("exclude[%d] = %+v, want %+v", i, e, want[i])
 		}
+	}
+}
+
+func TestCollapseOrphans(t *testing.T) {
+	cases := []struct {
+		name  string
+		input []string
+		want  []string
+	}{
+		{
+			name:  "dir collapses its contents",
+			input: []string{"foo/", "foo/bar.txt", "foo/sub/", "foo/sub/qux.txt"},
+			want:  []string{"foo/"},
+		},
+		{
+			name:  "nested orphan dir collapses only its subtree",
+			input: []string{"keep.txt", "foo/bar.txt", "foo/sub/", "foo/sub/qux.txt"},
+			want:  []string{"keep.txt", "foo/bar.txt", "foo/sub/"},
+		},
+		{
+			name:  "no dirs, no collapse",
+			input: []string{"a.txt", "b.txt"},
+			want:  []string{"a.txt", "b.txt"},
+		},
+		{
+			name:  "empty",
+			input: nil,
+			want:  nil,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := collapseOrphans(c.input)
+			if len(got) != len(c.want) {
+				t.Fatalf("got %v, want %v", got, c.want)
+			}
+			for i := range got {
+				if got[i] != c.want[i] {
+					t.Errorf("[%d] got %q want %q", i, got[i], c.want[i])
+				}
+			}
+		})
 	}
 }
 

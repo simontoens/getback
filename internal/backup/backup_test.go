@@ -330,6 +330,43 @@ func TestNoDeleteExclude(t *testing.T) {
 	}
 }
 
+func TestVerboseStatsNoLeadingNewlineWhenNoOutput(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+
+	writeFile(src, "file.txt", "same content")
+	writeFile(dst, "file.txt", "same content")
+
+	var out bytes.Buffer
+	if err := RunBackup(src, dst, false, false, true, &out); err != nil {
+		t.Fatalf("RunBackup failed: %v", err)
+	}
+
+	if strings.HasPrefix(out.String(), "\n") {
+		t.Errorf("output should not start with a newline when there is no copy/update/delete output, got: %q", out.String())
+	}
+}
+
+func TestVerboseStatsLeadingNewlineWhenOutput(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+
+	writeFile(src, "file.txt", "new content")
+
+	var out bytes.Buffer
+	if err := RunBackup(src, dst, false, false, true, &out); err != nil {
+		t.Fatalf("RunBackup failed: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+	// stats line should be preceded by a blank line
+	for i, line := range lines {
+		if strings.Contains(line, "files scanned") && i > 0 && lines[i-1] != "" {
+			t.Errorf("expected blank line before stats, got %q before %q", lines[i-1], line)
+		}
+	}
+}
+
 func TestLoadExcludes(t *testing.T) {
 	src := t.TempDir()
 	writeFile(src, excludesFile, "*.log\ntmp/ NODELETE\n# comment\n\nplain.txt\n")
@@ -350,69 +387,6 @@ func TestLoadExcludes(t *testing.T) {
 	for i, e := range excludes {
 		if e != want[i] {
 			t.Errorf("exclude[%d] = %+v, want %+v", i, e, want[i])
-		}
-	}
-}
-
-func TestCollapseOrphans(t *testing.T) {
-	cases := []struct {
-		name  string
-		input []string
-		want  []string
-	}{
-		{
-			name:  "dir collapses its contents",
-			input: []string{"foo/", "foo/bar.txt", "foo/sub/", "foo/sub/qux.txt"},
-			want:  []string{"foo/"},
-		},
-		{
-			name:  "nested orphan dir collapses only its subtree",
-			input: []string{"keep.txt", "foo/bar.txt", "foo/sub/", "foo/sub/qux.txt"},
-			want:  []string{"keep.txt", "foo/bar.txt", "foo/sub/"},
-		},
-		{
-			name:  "no dirs, no collapse",
-			input: []string{"a.txt", "b.txt"},
-			want:  []string{"a.txt", "b.txt"},
-		},
-		{
-			name:  "empty",
-			input: nil,
-			want:  nil,
-		},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			got := collapseOrphans(c.input)
-			if len(got) != len(c.want) {
-				t.Fatalf("got %v, want %v", got, c.want)
-			}
-			for i := range got {
-				if got[i] != c.want[i] {
-					t.Errorf("[%d] got %q want %q", i, got[i], c.want[i])
-				}
-			}
-		})
-	}
-}
-
-func TestFormatLine(t *testing.T) {
-	cases := []struct {
-		input string
-		want  string
-	}{
-		{">f+++++++++ subdir/file.txt", "COPY   subdir/file.txt"},
-		{">f.st...... subdir/file.txt", "UPDATE subdir/file.txt"},
-		{"*deleting   subdir/orphan.txt", "DELETE subdir/orphan.txt"},
-		{"cd+++++++++ subdir/", ""},              // directory, omit
-		{".L          some/symlink", "RSYNC  .L          some/symlink"}, // unrecognized, prefix
-		{".f          subdir/unchanged.txt", ""}, // no change, omit
-		{"", ""},                                 // blank line, omit
-	}
-	for _, c := range cases {
-		got := formatLine(c.input)
-		if got != c.want {
-			t.Errorf("formatLine(%q) = %q, want %q", c.input, got, c.want)
 		}
 	}
 }

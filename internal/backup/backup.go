@@ -9,6 +9,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+
+	"backup/internal/fileutils"
+	"backup/internal/rsyncparser"
 )
 
 const excludesFile = ".getbackexcludes"
@@ -22,37 +25,11 @@ var builtinExcludes = []exclude{
 	{pattern: ".DS_Store"},
 }
 
-func loadExcludes(src string) ([]exclude, error) {
-	path := filepath.Join(src, excludesFile)
-	f, err := os.Open(path)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	var excludes []exclude
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		e := exclude{}
-		if rest, found := strings.CutSuffix(line, " NODELETE"); found {
-			e.pattern = strings.TrimSpace(rest)
-			e.noDelete = true
-		} else {
-			e.pattern = line
-		}
-		excludes = append(excludes, e)
-	}
-	return excludes, scanner.Err()
-}
-
 func RunBackup(src, dst string, dryRun bool, deleteOrphans bool, verbose bool, out io.Writer) error {
+	if err := validate(src, dst); err != nil {
+		return err
+	}
+
 	extraExcludes, err := loadExcludes(src)
 	if err != nil {
 		return err
@@ -91,10 +68,13 @@ func RunBackup(src, dst string, dryRun bool, deleteOrphans bool, verbose bool, o
 	}
 
 	hadOutput := false
+	var allLines []string
 	scanner := bufio.NewScanner(stdout)
 	for scanner.Scan() {
-		if line := formatLine(scanner.Text()); line != "" {
-			fmt.Fprintln(out, line)
+		line := scanner.Text()
+		allLines = append(allLines, line)
+		if formatted := rsyncparser.FormatLine(line); formatted != "" {
+			fmt.Fprintln(out, formatted)
 			hadOutput = true
 		}
 	}
@@ -104,8 +84,16 @@ func RunBackup(src, dst string, dryRun bool, deleteOrphans bool, verbose bool, o
 		out.Write(stderrBuf.Bytes())
 	}
 
+	if verbose {
+		stats := rsyncparser.ParseStats(allLines)
+		if hadOutput {
+			fmt.Fprintln(out)
+		}
+		fmt.Fprintf(out, "%d files scanned, %d transferred\n", stats.TotalFiles, stats.FilesTransferred)
+	}
+
 	if verbose && len(orphans) > 0 {
-		orphans = collapseOrphans(orphans)
+		orphans = rsyncparser.CollapseOrphans(orphans)
 		if hadOutput {
 			fmt.Fprintln(out)
 		}
@@ -118,12 +106,60 @@ func RunBackup(src, dst string, dryRun bool, deleteOrphans bool, verbose bool, o
 	return err
 }
 
+func validate(src, dst string) error {
+	if err := validateDir(src, "source"); err != nil {
+		return err
+	}
+	return validateDir(dst, "destination")
+}
+
+func validateDir(path, label string) error {
+	if !fileutils.FileExists(path) {
+		return fmt.Errorf("%s does not exist: %s", label, path)
+	}
+	if !fileutils.IsDirectory(path) {
+		return fmt.Errorf("%s is not a directory: %s", label, path)
+	}
+	return nil
+}
+
+func loadExcludes(src string) ([]exclude, error) {
+	path := filepath.Join(src, excludesFile)
+	f, err := os.Open(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var excludes []exclude
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		e := exclude{}
+		if rest, found := strings.CutSuffix(line, " NODELETE"); found {
+			e.pattern = strings.TrimSpace(rest)
+			e.noDelete = true
+		} else {
+			e.pattern = line
+		}
+		excludes = append(excludes, e)
+	}
+	return excludes, scanner.Err()
+}
+
 func buildArgs(src, dst string, dryRun bool, deleteOrphans bool, excludes []exclude) []string {
 	args := []string{
 		"-a",                // archive: recursive, preserve permissions/owner/group/symlinks
 		"--no-times",        // don't sync timestamps; comparison is byte-based, not mtime-based
 		"--checksum",        // compare files by checksum, not size+mtime
 		"--itemize-changes", // print a line for each changed file
+		"--stats",           // print file count summary
 	}
 	if deleteOrphans {
 		args = append(args, "--delete")
@@ -172,69 +208,10 @@ func collectOrphans(src, dst string, excludes []exclude) ([]string, error) {
 		}
 	}
 
+
 	if err := cmd.Wait(); err != nil {
 		return nil, err
 	}
 	return orphans, nil
 }
 
-// collapseOrphans removes entries whose ancestor directory is also in the list,
-// so that an orphaned directory is reported once rather than once per contained file.
-func collapseOrphans(orphans []string) []string {
-	dirs := make(map[string]bool)
-	for _, p := range orphans {
-		if strings.HasSuffix(p, "/") {
-			dirs[p] = true
-		}
-	}
-	var result []string
-	for _, p := range orphans {
-		if !underOrphanDir(p, dirs) {
-			result = append(result, p)
-		}
-	}
-	return result
-}
-
-func underOrphanDir(p string, dirs map[string]bool) bool {
-	for i, c := range p {
-		if i > 0 && c == '/' && i+1 < len(p) && dirs[p[:i+1]] {
-			return true
-		}
-	}
-	return false
-}
-
-// formatLine parses a single rsync --itemize-changes line and returns a
-// human-readable "action  path" string, or "" if the line should be omitted.
-//
-// Itemize format: XYccccccc path
-//
-//	X: update type  > transfer to dst, * message (e.g. "deleting"), . no update, c local change
-//	Y: file type    f file, d directory, L symlink
-func formatLine(line string) string {
-	// rsync sometimes emits non-itemize lines (e.g. blank, summary)
-	spaceIdx := strings.Index(line, " ")
-	if spaceIdx < 2 || (line[0] != '*' && line[1] == 'd') {
-		return "" // skip directories and non-itemize lines
-	}
-
-	code := line[:spaceIdx]
-	path := strings.TrimPrefix(strings.TrimLeft(line[spaceIdx+1:], " "), "./")
-	if path == "" {
-		return ""
-	}
-
-	switch {
-	case code[0] == '*' && strings.HasPrefix(code[1:], "deleting"):
-		return fmt.Sprintf("DELETE %s", path)
-	case code[1] == 'f' && strings.Contains(code[2:], "+"):
-		return fmt.Sprintf("COPY   %s", path)
-	case code[1] == 'f' && code[0] == '>':
-		return fmt.Sprintf("UPDATE %s", path)
-	case code[0] == '.' && code[1] == 'f':
-		return ""
-	default:
-		return fmt.Sprintf("RSYNC  %s", line)
-	}
-}

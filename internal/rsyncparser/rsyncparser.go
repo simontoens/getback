@@ -47,6 +47,8 @@ func parseStatInt(line string) int {
 //
 //	X: update type  > transfer to dst, * message (e.g. "deleting"), . no update, c local change
 //	Y: file type    f file, d directory, L symlink
+//
+// Symlinks (Y=L) are reported using the same COPY/UPDATE labels as files.
 func FormatLine(line string) string {
 	// rsync sometimes emits non-itemize lines (e.g. blank, stats)
 	if len(line) == 0 || !strings.ContainsRune("<>ch.*", rune(line[0])) {
@@ -66,11 +68,20 @@ func FormatLine(line string) string {
 	switch {
 	case code[0] == '*' && strings.HasPrefix(code[1:], "deleting"):
 		return fmt.Sprintf("DELETE %s", path)
-	case code[1] == 'f' && strings.Contains(code[2:], "+"):
+	// code[1] == 'L' covers symlinks: rsync has no separate content-transfer
+	// step for them, so a new symlink is itemized the same way as a new file,
+	// with '+' padding filling out the rest of the code.
+	case (code[1] == 'f' || code[1] == 'L') && strings.Contains(code[2:], "+"):
 		return fmt.Sprintf("COPY   %s", path)
-	case code[1] == 'f' && code[0] == '>':
+	// Regular files use '>' for an in-place transfer. Symlinks can't be
+	// transferred incrementally - a changed target means the whole link is
+	// recreated, which rsync itemizes with 'c' (local change) instead of '>'.
+	case code[1] == 'f' && code[0] == '>', code[1] == 'L' && code[0] == 'c':
 		return fmt.Sprintf("UPDATE %s", path)
-	case code[0] == '.' && code[1] == 'f':
+	// '.' means no transfer happened; only trailing attribute flags (e.g.
+	// permissions) differ. We ignore these attribute-only changes for both
+	// files and symlinks and don't report them.
+	case code[0] == '.' && (code[1] == 'f' || code[1] == 'L'):
 		return ""
 	default:
 		return fmt.Sprintf("RSYNC  %s", line)

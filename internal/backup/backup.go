@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"backup/internal/fileutils"
@@ -95,9 +96,11 @@ func RunBackup(src, dst string, dryRun bool, deleteOrphans bool, verbose bool, o
 	if verbose && len(orphans) > 0 {
 		orphans = rsyncparser.CollapseOrphans(orphans)
 		if hadOutput {
+			// add a new line for this section
 			fmt.Fprintln(out)
 		}
 		fmt.Fprintf(out, "Files in %s only:\n", dst)
+		slices.Sort(orphans)
 		for _, p := range orphans {
 			fmt.Fprintln(out, p)
 		}

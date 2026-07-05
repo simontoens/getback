@@ -82,10 +82,12 @@ func TestFormatLine(t *testing.T) {
 		{">f+++++++++ subdir/file.txt", "COPY   subdir/file.txt"},
 		{">f.st...... subdir/file.txt", "UPDATE subdir/file.txt"},
 		{"*deleting   subdir/orphan.txt", "DELETE subdir/orphan.txt"},
-		{"cd+++++++++ subdir/", ""},                                    // directory, omit
-		{".L          some/symlink", "RSYNC  .L          some/symlink"}, // unrecognized, prefix
-		{".f          subdir/unchanged.txt", ""},                        // no change, omit
-		{"", ""},                                                        // blank line, omit
+		{"cd+++++++++ subdir/", ""},                         // directory, omit
+		{"cL+++++++++ some/symlink", "COPY   some/symlink"}, // new symlink
+		{"cL..T..... some/symlink", "UPDATE some/symlink"},  // retargeted symlink
+		{".L...p.... some/symlink", ""},                     // attrs only, omit
+		{".f          subdir/unchanged.txt", ""},            // no change, omit
+		{"", ""},                                            // blank line, omit
 	}
 	for _, c := range cases {
 		got := FormatLine(c.input)

@@ -23,7 +23,7 @@ func TestFileOnlyInSource(t *testing.T) {
 		writeFile(src, rel, content)
 	}
 
-	if err := RunBackup(src, dst, false, false, false, io.Discard); err != nil {
+	if err := RunBackup(src, dst, false, false, false, false, io.Discard); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -54,7 +54,7 @@ func TestFilesSameBytesDestOlderMtime(t *testing.T) {
 		panic(err)
 	}
 
-	if err := RunBackup(src, dst, false, false, false, io.Discard); err != nil {
+	if err := RunBackup(src, dst, false, false, false, false, io.Discard); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -86,7 +86,7 @@ func TestFilesSameBytesDestNewerMtime(t *testing.T) {
 		panic(err)
 	}
 
-	if err := RunBackup(src, dst, false, false, false, io.Discard); err != nil {
+	if err := RunBackup(src, dst, false, false, false, false, io.Discard); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -113,7 +113,7 @@ func TestFileContentSame(t *testing.T) {
 	}
 	mtimeBefore := info.ModTime()
 
-	if err := RunBackup(src, dst, false, false, false, io.Discard); err != nil {
+	if err := RunBackup(src, dst, false, false, false, false, io.Discard); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -133,13 +133,46 @@ func TestFileContentDiffers(t *testing.T) {
 	writeFile(src, "subdir/file.txt", "source content")
 	writeFile(dst, "subdir/file.txt", "old dest content")
 
-	if err := RunBackup(src, dst, false, false, false, io.Discard); err != nil {
+	if err := RunBackup(src, dst, false, false, false, false, io.Discard); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
 	got := readFile(dst, "subdir/file.txt")
 	if got != "source content" {
 		t.Errorf("content mismatch: got %q want %q", got, "source content")
+	}
+}
+
+func TestNoChecksumSkipsExistingFileEvenIfContentDiffers(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+
+	writeFile(src, "subdir/file.txt", "source content")
+	writeFile(dst, "subdir/file.txt", "old dest content")
+
+	if err := RunBackup(src, dst, false, false, true, false, io.Discard); err != nil {
+		t.Fatalf("RunBackup failed: %v", err)
+	}
+
+	got := readFile(dst, "subdir/file.txt")
+	if got != "old dest content" {
+		t.Errorf("expected dst file to be left untouched with --no-checksum, got %q", got)
+	}
+}
+
+func TestNoChecksumStillCopiesNewFile(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+
+	writeFile(src, "subdir/file.txt", "hello backup")
+
+	if err := RunBackup(src, dst, false, false, true, false, io.Discard); err != nil {
+		t.Fatalf("RunBackup failed: %v", err)
+	}
+
+	got := readFile(dst, "subdir/file.txt")
+	if got != "hello backup" {
+		t.Errorf("expected file only in src to still be copied, got %q", got)
 	}
 }
 
@@ -150,7 +183,7 @@ func TestFileOnlyInDest(t *testing.T) {
 	writeFile(dst, "subdir/orphan.txt", "i should survive")
 
 	var out bytes.Buffer
-	if err := RunBackup(src, dst, false, false, true, &out); err != nil {
+	if err := RunBackup(src, dst, false, false, false, true, &out); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -164,13 +197,38 @@ func TestFileOnlyInDest(t *testing.T) {
 	}
 }
 
+func TestCollectOrphansErrorIncludesStderr(t *testing.T) {
+	src := t.TempDir()
+	dst := t.TempDir()
+
+	// An unreadable dst subdirectory makes rsync's orphan-scan dry-run
+	// (triggered by verbose && !deleteOrphans) fail with a permission error.
+	locked := filepath.Join(dst, "locked")
+	if err := os.Mkdir(locked, 0755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(dst, "locked/file.txt", "unreadable")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0755) })
+
+	err := RunBackup(src, dst, false, false, false, true, io.Discard)
+	if err == nil {
+		t.Fatal("expected RunBackup to fail due to unreadable dst subdirectory")
+	}
+	if !strings.Contains(err.Error(), "rsync") {
+		t.Errorf("expected error to include rsync's stderr output, got: %v", err)
+	}
+}
+
 func TestFileOnlyInDestDeleteOrphans(t *testing.T) {
 	src := t.TempDir()
 	dst := t.TempDir()
 
 	writeFile(dst, "subdir/orphan.txt", "i should be deleted")
 
-	if err := RunBackup(src, dst, false, true, false, io.Discard); err != nil {
+	if err := RunBackup(src, dst, false, true, false, false, io.Discard); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -187,7 +245,7 @@ func TestDryRunFileOnlyInSource(t *testing.T) {
 	writeFile(src, "subdir/file.txt", "hello backup")
 
 	var out bytes.Buffer
-	if err := RunBackup(src, dst, true, false, false, &out); err != nil {
+	if err := RunBackup(src, dst, true, false, false, false, &out); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -208,7 +266,7 @@ func TestDryRunFileOnlyInDest(t *testing.T) {
 	writeFile(dst, "subdir/orphan.txt", "i should not be deleted")
 
 	var out bytes.Buffer
-	if err := RunBackup(src, dst, true, false, true, &out); err != nil {
+	if err := RunBackup(src, dst, true, false, false, true, &out); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -229,7 +287,7 @@ func TestDryRunFileOnlyInDestDeleteOrphans(t *testing.T) {
 	writeFile(dst, "subdir/orphan.txt", "i should not be deleted")
 
 	var out bytes.Buffer
-	if err := RunBackup(src, dst, true, true, false, &out); err != nil {
+	if err := RunBackup(src, dst, true, true, false, false, &out); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -251,7 +309,7 @@ func TestDryRunFileContentDiffers(t *testing.T) {
 	writeFile(dst, "subdir/file.txt", "old dest content")
 
 	var out bytes.Buffer
-	if err := RunBackup(src, dst, true, false, false, &out); err != nil {
+	if err := RunBackup(src, dst, true, false, false, false, &out); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -273,7 +331,7 @@ func TestExcludePatterns(t *testing.T) {
 	writeFile(src, ".DS_Store", "ignore me")
 	writeFile(src, "subdir/.DS_Store", "ignore me too")
 
-	if err := RunBackup(src, dst, false, false, false, io.Discard); err != nil {
+	if err := RunBackup(src, dst, false, false, false, false, io.Discard); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -298,7 +356,7 @@ func TestExcludeFilePatterns(t *testing.T) {
 	writeFile(src, "subdir/skip.log", "ignore me too")
 	writeFile(src, excludesFile, "*.log\n# this is a comment\n")
 
-	if err := RunBackup(src, dst, false, false, false, io.Discard); err != nil {
+	if err := RunBackup(src, dst, false, false, false, false, io.Discard); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -320,7 +378,7 @@ func TestNoDeleteExclude(t *testing.T) {
 	writeFile(dst, "protected.txt", "keep me")
 	writeFile(src, excludesFile, "protected.txt NODELETE\n")
 
-	if err := RunBackup(src, dst, false, true, false, io.Discard); err != nil {
+	if err := RunBackup(src, dst, false, true, false, false, io.Discard); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -338,7 +396,7 @@ func TestVerboseStatsNoLeadingNewlineWhenNoOutput(t *testing.T) {
 	writeFile(dst, "file.txt", "same content")
 
 	var out bytes.Buffer
-	if err := RunBackup(src, dst, false, false, true, &out); err != nil {
+	if err := RunBackup(src, dst, false, false, false, true, &out); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -354,7 +412,7 @@ func TestVerboseStatsLeadingNewlineWhenOutput(t *testing.T) {
 	writeFile(src, "file.txt", "new content")
 
 	var out bytes.Buffer
-	if err := RunBackup(src, dst, false, false, true, &out); err != nil {
+	if err := RunBackup(src, dst, false, false, false, true, &out); err != nil {
 		t.Fatalf("RunBackup failed: %v", err)
 	}
 
@@ -396,6 +454,7 @@ func TestBuildArgs(t *testing.T) {
 		src, dst      string
 		dryRun        bool
 		deleteOrphans bool
+		noChecksum    bool
 		wantSrc       string
 		wantDst       string
 		wantFlags     []string
@@ -404,8 +463,8 @@ func TestBuildArgs(t *testing.T) {
 		{
 			src: "/src", dst: "/dst",
 			wantSrc: "/src/", wantDst: "/dst/",
-			wantFlags: []string{"-a", "--checksum", "--itemize-changes"},
-			wantAbsent: []string{"--dry-run", "--delete"},
+			wantFlags:  []string{"-a", "--checksum", "--itemize-changes"},
+			wantAbsent: []string{"--dry-run", "--delete", "--ignore-existing"},
 		},
 		{
 			src: "/src/", dst: "/dst/", // already have trailing slash
@@ -424,10 +483,15 @@ func TestBuildArgs(t *testing.T) {
 			src: "/src", dst: "/dst", dryRun: true, deleteOrphans: true,
 			wantFlags: []string{"--dry-run", "--delete"},
 		},
+		{
+			src: "/src", dst: "/dst", noChecksum: true,
+			wantFlags:  []string{"--ignore-existing"},
+			wantAbsent: []string{"--checksum"},
+		},
 	}
 
 	for _, c := range cases {
-		args := buildArgs(c.src, c.dst, c.dryRun, c.deleteOrphans, builtinExcludes)
+		args := buildArgs(c.src, c.dst, c.dryRun, c.deleteOrphans, c.noChecksum, builtinExcludes)
 
 		// last two args are always src and dst
 		gotSrc, gotDst := args[len(args)-2], args[len(args)-1]

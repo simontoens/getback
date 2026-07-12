@@ -26,7 +26,7 @@ var builtinExcludes = []exclude{
 	{pattern: ".DS_Store"},
 }
 
-func RunBackup(src, dst string, dryRun bool, deleteOrphans bool, verbose bool, out io.Writer) error {
+func RunBackup(src, dst string, dryRun bool, deleteOrphans bool, noChecksum bool, verbose bool, out io.Writer) error {
 	if err := validate(src, dst); err != nil {
 		return err
 	}
@@ -51,12 +51,12 @@ func RunBackup(src, dst string, dryRun bool, deleteOrphans bool, verbose bool, o
 
 	var orphans []string
 	if verbose && !deleteOrphans {
-		if orphans, err = collectOrphans(src, dst, excludes); err != nil {
+		if orphans, err = collectOrphans(src, dst, excludes, noChecksum); err != nil {
 			return err
 		}
 	}
 
-	cmd := exec.Command("rsync", buildArgs(src, dst, dryRun, deleteOrphans, excludes)...)
+	cmd := exec.Command("rsync", buildArgs(src, dst, dryRun, deleteOrphans, noChecksum, excludes)...)
 	var stderrBuf bytes.Buffer
 	cmd.Stderr = &stderrBuf
 
@@ -156,13 +156,17 @@ func loadExcludes(src string) ([]exclude, error) {
 	return excludes, scanner.Err()
 }
 
-func buildArgs(src, dst string, dryRun bool, deleteOrphans bool, excludes []exclude) []string {
+func buildArgs(src, dst string, dryRun bool, deleteOrphans bool, noChecksum bool, excludes []exclude) []string {
 	args := []string{
 		"-a",                // archive: recursive, preserve permissions/owner/group/symlinks
 		"--no-times",        // don't sync timestamps; comparison is byte-based, not mtime-based
-		"--checksum",        // compare files by checksum, not size+mtime
 		"--itemize-changes", // print a line for each changed file
 		"--stats",           // print file count summary
+	}
+	if noChecksum {
+		args = append(args, "--ignore-existing") // skip any path that exists at dst, without comparing content
+	} else {
+		args = append(args, "--checksum") // compare files by checksum, not size+mtime
 	}
 	if deleteOrphans {
 		args = append(args, "--delete")
@@ -186,8 +190,8 @@ func buildArgs(src, dst string, dryRun bool, deleteOrphans bool, excludes []excl
 
 // collectOrphans does a dry-run with --delete to detect files in dst that are
 // absent from src, and returns their paths without deleting anything.
-func collectOrphans(src, dst string, excludes []exclude) ([]string, error) {
-	args := buildArgs(src, dst, true, true, excludes)
+func collectOrphans(src, dst string, excludes []exclude, noChecksum bool) ([]string, error) {
+	args := buildArgs(src, dst, true, true, noChecksum, excludes)
 
 	cmd := exec.Command("rsync", args...)
 	var stderrBuf bytes.Buffer
@@ -213,6 +217,9 @@ func collectOrphans(src, dst string, excludes []exclude) ([]string, error) {
 
 
 	if err := cmd.Wait(); err != nil {
+		if stderrBuf.Len() > 0 {
+			return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(stderrBuf.String()))
+		}
 		return nil, err
 	}
 	return orphans, nil
